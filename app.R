@@ -1,0 +1,20 @@
+library(shiny)
+library(bslib)
+library(dplyr)
+library(ggplot2)
+set.seed(42)
+n <- 10000
+d <- tibble(id=seq_len(n), date=as.Date('2025-01-01')+sample(0:364,n,TRUE), department=sample(c('Cardiology','Internal medicine','Orthopedics','General surgery'),n,TRUE), age=sample(18:90,n,TRUE), stay=1+rpois(n,3.2)) %>% mutate(risk=case_when(age>=70 ~ 'High',age>=50 ~ 'Medium',TRUE ~ 'Low'), probability=plogis(-2.6+0.65*(risk=='High')+0.5*(department=='Cardiology')+0.08*stay), readmitted=rbinom(n,1,probability), cost=round(2000+stay*1400+rgamma(n,2,scale=400)))
+ui <- page_sidebar(title='Healthcare Operations Intelligence',theme=bs_theme(version=5,bootswatch='flatly',primary='#087f8c'), sidebar=sidebar(selectInput('dept','Department',c('All',sort(unique(d$department)))),selectInput('risk','Age-based risk segment',c('All','Low','Medium','High')),dateRangeInput('dates','Encounter dates',min(d$date),max(d$date)),downloadButton('download','Download filtered CSV'),p('Synthetic demonstration data. Risk segments are illustrative, not clinically validated.')),layout_columns(value_box('Encounters',textOutput('count')),value_box('30-day readmission rate',textOutput('rate')),value_box('Average stay',textOutput('stay')),value_box('Average cost',textOutput('cost')),col_widths=c(3,3,3,3)),layout_columns(card(card_header('Monthly readmission rate'),plotOutput('trend')),card(card_header('Readmission by department'),plotOutput('departments'))),layout_columns(card(card_header('Length of stay distribution'),plotOutput('distribution')),card(card_header('Risk segment summary'),tableOutput('summary'))))
+server <- function(input,output,session){
+ f <- reactive({req(input$dates); x <- filter(d,date>=input$dates[1],date<=input$dates[2]); if(input$dept!='All') x <- filter(x,department==input$dept); if(input$risk!='All') x <- filter(x,risk==input$risk); x})
+ nonempty <- reactive({x<-f();validate(need(nrow(x)>0,'No encounters match these filters.'));x})
+ output$count<-renderText(format(nrow(f()),big.mark=','));output$rate<-renderText(sprintf('%.1f%%',100*mean(nonempty()$readmitted)));output$stay<-renderText(sprintf('%.1f days',mean(nonempty()$stay)));output$cost<-renderText(paste0('$',format(round(mean(nonempty()$cost)),big.mark=',')))
+ style<-theme_minimal(base_size=13)
+ output$trend<-renderPlot({nonempty()%>%mutate(month=as.Date(format(date,'%Y-%m-01')))%>%group_by(month)%>%summarise(rate=mean(readmitted),.groups='drop')%>%ggplot(aes(month,rate))+geom_line(color='#087f8c')+geom_point(color='#087f8c')+scale_y_continuous(labels=scales::label_percent())+labs(x=NULL,y='Readmission rate')+style})
+ output$departments<-renderPlot({nonempty()%>%group_by(department)%>%summarise(rate=mean(readmitted),.groups='drop')%>%ggplot(aes(reorder(department,rate),rate))+geom_col(fill='#087f8c')+coord_flip()+scale_y_continuous(labels=scales::label_percent())+labs(x=NULL,y='Readmission rate')+style})
+ output$distribution<-renderPlot({ggplot(nonempty(),aes(stay))+geom_histogram(binwidth=1,fill='#087f8c',color='white')+labs(x='Days',y='Encounters')+style})
+ output$summary<-renderTable({nonempty()%>%group_by(risk)%>%summarise(Encounters=n(),`Readmission (%)`=round(100*mean(readmitted),1),`Mean cost ($)`=round(mean(cost)),.groups='drop')})
+ output$download<-downloadHandler(filename=function(){'encounters.csv'},content=function(file){write.csv(f(),file,row.names=FALSE)})
+}
+shinyApp(ui,server)
